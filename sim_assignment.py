@@ -52,7 +52,7 @@ def sim(animate=True, plot=True, terminal_heading=4.422615269729036,
     ``terminal_heading`` controls only the legacy ``ball_policy="dubins"``.
     Defender forecasts continue to use the bank of hypothetical Dubins paths;
     they do not receive the ball's actual maneuver duration or turn direction.
-    Guidance switches to the moving ball inside the ball's minimum turn radius,
+    Guidance switches to the moving ball within 1.2 times its minimum turn radius,
     or whenever the planner finds no ghost. Set ``plot=False, animate=False``
     for runs without windows. ``gif_path`` saves the replay as a looping GIF,
     even with ``animate=False``; ``gif_fps`` sets its frame rate and ``gif_speed``
@@ -203,7 +203,7 @@ def sim(animate=True, plot=True, terminal_heading=4.422615269729036,
         active_ghosts = []
         for robot, ghost in zip(robots, ghosts):
             direct_pn = (ghost is None or
-                         np.linalg.norm(robot.x[:2] - ball.x[:2]) < 1*ball_radius)
+                         np.linalg.norm(robot.x[:2] - ball.x[:2]) < 1.2 * ball_radius)
             # Choose each robot's mode independently, at every control step.
             controls.append(pronav(
                 robot.x, ball.x if direct_pn else ghost, v_robot,
@@ -346,8 +346,8 @@ if __name__ == "__main__":
     #     # selection_mode="slowest_symmetric")
     #     selection_mode="median")  # Or "median".
 
-    sim(terminal_heading=np.radians(270), ball_policy="max_accel_pronav", verbose=True,
+    sim(terminal_heading=np.radians(270), ball_policy="dubins", verbose=True,
             num_defenders=num_defenders, defender_start=defender_start,
             defender_spacing=defender_spacing,
-            ball_maneuver_duration=2.5, #)
-            gif_path="replay.gif", gif_fps=10, gif_speed=1.0)  # Or "median".
+            ball_maneuver_duration=2.6, )
+            # gif_path="replay.gif", gif_fps=10, gif_speed=1.0)  # Or "median".

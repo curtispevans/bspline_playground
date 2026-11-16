@@ -179,7 +179,7 @@ class AssignmentSimulationTests(unittest.TestCase):
         assignments = [(None, ghost, [], None) for ghost in ghosts]
         with patch("sim_assignment.get_cost_metrics", return_value=assignments) as planner:
             result = sim(plot=False, animate=False, verbose=False, horizon=P.Ts)
-        self.assertEqual(planner.call_args.kwargs["selection_mode"], "slowest_symmetric")
+        self.assertEqual(planner.call_args.kwargs["selection_mode"], "median")
 
         ball_start = np.array([1000., 0., np.pi])
         for i, (y, ghost) in enumerate(zip([100., 0., -100.], ghosts)):
