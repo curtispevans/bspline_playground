@@ -1,9 +1,11 @@
 # Algorithm in `sim_assignment.py`
 
 This simulation uses a configurable team of defenders, periodic selection of
-stationary ghost targets, and proportional navigation (PN). Each defender chooses
-its own ghost independently. By default the moving ball applies maximum left normal
-acceleration for two seconds, then switches to PN toward the goal position.
+stationary ghost targets, and proportional navigation (PN). The planner assigns
+candidate headings across the team, then selects a ghost for each defender from
+its assigned headings. By default, `sim()` applies maximum left normal
+acceleration to the ball for two seconds, then switches the ball to PN toward
+the goal position.
 Close to the ball, a defender switches from its ghost to PN against the ball's
 measured pose and velocity. Defender forecasts remain hypothetical Dubins
 approaches, which can differ from the ball's actual maneuver and PN trajectory.
@@ -14,7 +16,7 @@ This approach does **not yet guarantee an intercept for every terminal heading**
 
 ## Setup and motion model
 
-| Quantity | Default |
+| Quantity | `sim()` default |
 | --- | --- |
 | Ball start `[x, y, heading]` | `[1000, 0, pi]` |
 | Defender starts | `[0, 100, 0]`, `[0, 0, 0]`, `[0, -100, 0]` |
@@ -26,6 +28,7 @@ This approach does **not yet guarantee an intercept for every terminal heading**
 | Defender / ball maximum normal acceleration | 19.62 / 39.24 m/s² |
 | Integration step, `P.Ts` | 0.01 s |
 | Ghost update interval | 0.5 s |
+| Ghost selection mode | `"median"` |
 | Intercept / goal radius | 10 / 10 m |
 | Simulation time limit | 100 s |
 
@@ -59,9 +62,9 @@ result = sim(num_defenders=5, defender_start=(50., 20.), plot=False, animate=Fal
 ```
 
 For individual positions and headings, pass `robot_initial` instead. Each row is
-`[x, y, heading]`, with headings in radians. Lists and NumPy arrays are accepted;
-the input is copied and must have shape `(N, 3)` with finite entries. The row count
-sets the number of defenders; if `num_defenders` is also supplied, it must match.
+`[x, y, heading]`, with headings in radians. Pass a nonempty array-like of shape
+`(N, 3)` with finite entries. The simulation copies the input, and the row count
+sets the number of defenders. If `num_defenders` is also supplied, it must match.
 `defender_start` and `defender_spacing` apply only to generated formations. All
 defenders share the default speed and acceleration limit. Histories and one-based
 defender IDs follow input order, and snapshots and replay display the entire team.
@@ -106,19 +109,17 @@ in `sim_assignment_unknown_heading.py` continues to use its Dubins ball model.
 ## 1. Pick an initial ghost for each defender
 
 Call `intercept.get_cost_metrics` once with all defender poses. For every
-eligible terminal heading, the defender with the shortest predicted intercept
-time owns that heading. This divides the heading sweep into regions; headings
-are sampled, so each boundary falls between adjacent samples where ownership
-changes. When the defender poses and candidate sweep are mirror-symmetric around
-the ball-to-goal axis, the centered defender owns the exact midpoint heading.
-The symmetry check includes the entire team, so a symmetric trio inside a larger
-asymmetric formation does not trigger this override.
+eligible terminal heading with a feasible interception, the defender with the
+shortest predicted intercept time owns that heading. Exact ties go to the first
+defender in input order. A symmetric team and heading sweep can override
+ownership of the midpoint heading as described below. Headings are sampled, so
+each region boundary falls between adjacent samples where ownership changes.
 Choose the target selection rule with `selection_mode`:
 
 | Mode | Target selection |
 | --- | --- |
-| `"slowest_symmetric"` (default) | Slowest feasible intercept in each partition, with the midpoint heading selected by the centered defender when geometry is symmetric |
-| `"median"` | Median feasible intercept time in every partition, including the centered defender; even counts use the lower middle sample |
+| `"median"` (`sim()` default) | Median feasible intercept time in every partition, including the centered defender. Even counts use the lower middle sample. |
+| `"slowest_symmetric"` (`get_cost_metrics()` default) | Slowest feasible intercept in each partition, with the midpoint heading selected by the centered defender when the symmetry override applies. |
 
 Both modes use the same short-path filter, cost matrix, and heading ownership.
 The mode selects a target after those computations. For example:
@@ -130,23 +131,21 @@ sim(selection_mode="median")
 
 The cost calculation currently works as follows:
 
-1. Start with the original **10 hypothetical ball terminal headings within 90
-   degrees of the ball's current heading**, including the endpoints, and the
-   exact midpoint heading. Add geometric boundary headings for short paths
-   consisting of a nonnegative straight segment followed by a terminal turn.
-   These are found from radius-R circles tangent to the current heading line
-   and passing through the goal, without using the true terminal heading.
-   A terminal turn can have a zero-length straight segment. Initially the
-   boundary heading duplicates the midpoint, preserving the 11 original
-   candidates from 90 to 270 degrees. Later it can add a short approach outside
-   the rotating bank, including a narrow terminal-turn branch missed by the
-   original 20-degree sampling. Also consider each current minimum-radius turn
-   circle: if it passes within the **10 m goal region**, add a terminal arc
-   ending at the point on that circle nearest the goal. This preserves the
-   configured turn radius when tracking error makes the exact goal point
-   slightly inaccessible on the current turn. `sim(goal_radius=...)` uses the
-   same radius for candidate generation and goal arrival; standalone
-   `get_cost_metrics(goal_radius=0)` requests an exact point goal.
+1. Sample **20 hypothetical ball terminal headings** evenly from 135 degrees
+   below to 135 degrees above the ball's current heading, including both
+   endpoints. Add the current heading as the exact midpoint. The standard
+   initial pose gives 21 distinct candidates from 45 to 315 degrees. Add
+   geometric boundary headings for paths consisting of a nonnegative straight
+   segment followed by a turn of at most half a revolution. The planner finds
+   these headings from radius-R circles tangent to the current heading line
+   and passing through the goal. This can add a short approach outside the
+   sampled range. The planner also checks both current minimum radius turn
+   circles. If the nearest point on a circle lies within `goal_radius` of the
+   goal and the ball can reach it in at most half a revolution, the planner
+   adds that terminal arc or replaces the endpoint of a matching heading.
+   `sim(goal_radius=...)` uses the same radius for candidate generation and
+   goal arrival. Standalone `get_cost_metrics(goal_radius=0)` requests an
+   exact point goal.
 2. For each hypothetical heading, construct a candidate ball goal with the same
    goal position, or the recorded in-region endpoint for a terminal arc.
    This **replaces the supplied goal heading** for that prediction.
@@ -167,28 +166,29 @@ The cost calculation currently works as follows:
    predicted ball heading **minus pi**, so the planned encounter is head-on.
 5. Compute the defender's Dubins path length `L(T)` to that arrival pose using
    the defender's minimum turn radius.
-6. Scan future times at nominal 0.1 s spacing for a negative-to-nonnegative
-   crossing of `g(T) = v_robot * T - L(T)`. Refine a crossing with Brent's method.
-   This equates the defender's available travel distance with its planned path
-   length. A search with no detected crossing returns `None`.
+6. Sample times from zero through the search horizon with spacing of at most
+   0.1 s. If `g(T) = v_robot * T - L(T)` is zero at the start, return that
+   encounter. Otherwise use Brent's method to refine the first crossing from
+   negative to nonnegative. This equates the defender's available travel
+   distance with its planned path length. If neither condition holds, return
+   `None`.
 7. For each heading, assign it to the defender with the smallest feasible
    predicted intercept time. If no defender can intercept a heading, it remains
    unassigned.
-   For a mirror-symmetric team and heading sweep, the defender centered on the
-   symmetry axis owns the exact midpoint heading when it is feasible.
+   If the team and heading sweep are symmetric about the line from the ball to
+   the goal, a defender centered between a reflected pair owns the exact midpoint
+   heading if it has a feasible intercept there. This check covers the whole team
+   and applies in both selection modes.
 8. Each defender chooses a heading according to `selection_mode` and stores its
-   encounter pose as a stationary **ghost**. The default selects the slowest
-   assigned intercept, except for the symmetric centered defender's midpoint
-   heading. Median mode sorts assigned intercept times and chooses the middle
-   sample (the lower middle sample for an even count). A defender with no
-   assigned feasible heading has no fixed ghost.
+   encounter pose as a stationary **ghost**. The default `sim()` mode sorts
+   assigned intercept times and chooses the middle sample (the lower middle
+   sample for an even count). A defender with no assigned feasible heading
+   has no fixed ghost.
 
 When no short candidate reaches the goal point or allowed goal region, all
-defenders have no fixed ghost and use
-the existing direct-PN fallback. The code does not promote the shortest long
-detour to a valid approach. This can occur on a terminal turn when the measured
-pose and exact goal cannot be connected by a short path in the current
-turn-straight-turn model, including small tracking errors near the goal.
+defenders fall back to direct PN. Small tracking errors near the goal can lead
+to this fallback if the model cannot connect the measured pose to the goal with
+a short path.
 
 The ghost's heading affects the Dubins planning cost. Its heading does not affect
 PN while its assigned speed is zero.
@@ -210,7 +210,7 @@ when no intercept is found.
 At **every integration step**, each defender makes its own choice:
 
 ```text
-if no fixed ghost exists OR distance(defender, ball) < R_ball:
+if no fixed ghost exists OR distance(defender, ball) < 1.2 * R_ball:
     PN target = the ball's current pose
     target speed = v_ball
 else:
@@ -224,9 +224,9 @@ When the target is not closing, the controller uses its existing pure-pursuit
 fallback to turn toward it. Commands are saturated at the defender's acceleration
 limit.
 
-The guidance mode is reevaluated each step; switching to direct PN is not
-permanent. The original refresh-time override within `2 * R_robot` is covered by
-the direct-PN rule because `2 * R_robot < R_ball` for these defaults.
+The distance threshold is about 305.8 m with the default ball parameters.
+A defender can return to its ghost on a later step if it has one and the
+distance is at least `1.2 * R_ball`.
 
 ## 4. Advance, record, and stop
 
@@ -234,23 +234,27 @@ the direct-PN rule because `2 * R_robot < R_ball` for these defaults.
 2. Advance the ball using its path manager and each defender using its PN command.
 3. Record the new time, poses, guidance targets, and applied defender commands.
 4. Stop if any defender is strictly within `hit_radius` of the ball.
-5. Otherwise stop if the ball is strictly within 10 m of the goal.
+5. Otherwise stop if the ball is strictly within `goal_radius` of the goal.
 6. Otherwise continue until the last complete integration step within `horizon`.
 
 An intercept takes priority when an intercept and goal arrival occur in the same
-step. Detection uses the sampled positions at the ends of integration steps.
+step. If multiple defenders intercept on that step, the first in input order
+gets credit. Detection uses the sampled positions at the ends of integration
+steps.
 
 ## Plotting and replay
 
-Run the script normally:
+Run the script directly to play the configured three defender scenario with
+`ball_policy="dubins"`, a terminal heading of 270 degrees, and median selection.
 
 ```sh
 python3 sim_assignment.py
 ```
 
-It saves `sim_assignment.png` and displays four snapshots: the initial state,
-just after the first ghost refresh, an intermediate state, and the final state.
-After the snapshot window closes, it opens the interactive replay.
+The script saves `sim_assignment.png` and displays four snapshots covering the
+initial state, the first ghost refresh if one occurred, an intermediate state,
+and the final state. After the snapshot window closes, it opens the interactive
+replay.
 
 - Colored paths and markers show the defenders; magenta shows the ball.
 - Hollow diamonds show selected predicted intercepts. Dashed connectors link
@@ -295,17 +299,19 @@ sim(num_defenders=5, defender_spacing=50., ball_maneuver_duration=2.5,
 ```
 
 The GIF includes the spatial view, recorded assignments, cost panel, and status
-readout, with the slider and buttons hidden. It samples simulation time at
-`gif_fps` frames per second and always includes the final recorded state.
-`gif_speed=1` plays at real time; use `2` for twice as fast or `0.5` for half
-speed. Export uses the Pillow GIF writer at 80 dpi, with no FFmpeg requirement.
+readout, with the slider and buttons hidden. Each frame advances the sample
+time by `gif_speed / gif_fps` seconds, and the GIF always includes the final
+recorded state. `gif_speed=1` plays at real time, `2` at twice real time, and
+`0.5` at half speed. Export uses the Pillow GIF writer at 80 dpi and requires
+no FFmpeg installation.
 You can also pass these GIF options directly to `animate_simulation` when you
 already have recorded histories. Export time is included in
 `timing["animation_seconds"]`.
 
 Run `python3 intercept.py` to inspect the initial candidate envelope beside its
 cost curves, using the same defender numbering and formation as the simulation.
-Its final `test(selection_mode=...)` call offers the same two choices.
+Its final call uses `test(selection_mode="slowest_symmetric")`. Set it to
+`"median"` to match `sim()`.
 
 ```python
 from sim_assignment import sim
@@ -332,7 +338,7 @@ The returned dictionary includes:
 | `ball_controls` | Ball normal acceleration for the preceding integration interval; initial value is NaN |
 | `ball_path_states` | Ball manager state for the preceding integration interval; initial value is `initial` |
 | `ball_switch_time` | Elapsed time of first PN command; `None` if PN was never used or policy is Dubins |
-| `hit_robot`, `hit_time` | Defender number (1–3) and intercept time; `None` on a miss |
+| `hit_robot`, `hit_time` | One-based defender ID in input order and intercept time. Both are `None` on a miss. |
 | `ball_reached_goal`, `outcome` | Goal-arrival flag and readable termination reason |
 | `times`, `ball_poses` | Recorded time and ball pose, including time zero |
 | `robot_poses` | One pose array per defender, aligned with `times` |
@@ -343,7 +349,7 @@ The returned dictionary includes:
 | `replan_times` | Actual ghost-refresh times, excluding initialization |
 | `assignment_history` | Initial plan and replans, with times, candidate headings, exact ownership (`-1` means unassigned), full cost matrices, selected indices and ghosts, and forecast inputs |
 | `timing` | Wall-clock compute duration, individual planner durations, initial/replan statistics, real-time factor, and separate display-call durations; all durations are seconds |
-| `replay` | Figure/animation pair when replay is requested; otherwise `None` |
+| `replay` | Figure and animation pair when `animate=True`. With `animate=False`, this is `None`, including when exporting a GIF. |
 
 Timing is printed with `verbose=True`. For measurements without console or
 figure overhead, run with `plot=False, animate=False, verbose=False` and inspect
@@ -353,8 +359,9 @@ module imports. `planning_seconds[0]` is the initial assignment; subsequent
 entries align with `replan_times`. Each recorded plan also stores its own
 `compute_seconds`. `realtime_factor` is simulated seconds divided by compute
 seconds, so values greater than one indicate faster-than-real-time computation.
-`plot_seconds` and `animation_seconds` measure the display calls, including any
-time spent waiting for windows to close; they are zero when disabled.
+`plot_seconds` measures the snapshot call. `animation_seconds` measures the
+replay call, including GIF export if requested. Both include any time spent
+waiting for their windows to close.
 The check runner prints compute and planner timings for each heading scenario.
 
 Each recorded plan also includes `eligible_mask`, `intruder_path_lengths`,
@@ -397,10 +404,10 @@ PN follows the current moving ball; its target is not stored as a fixed diamond.
    PN toward a fixed point and later switches to the moving ball. A Dubins
    intercept time is not a verified PN intercept. Validate the selected ghost
    with the same PN law, saturation, and switching rule used by the simulation.
-3. **The planner can find a meeting after goal arrival.** Its analytic ball
-   prediction is clamped at the goal after the candidate's arrival, but the
-   simulation stops when the real ball reaches the goal. Restrict any reliability
-   search to the available time before goal arrival.
+3. **The simulated ball can reach the goal region before the forecast ends.**
+   The planner caps each search at the candidate path's endpoint. The simulation
+   checks the actual ball position against `goal_radius` after every step, so
+   the run can end before the predicted encounter.
 4. **Replanning can move a useful ghost.** Inspect ghost changes and range near a
    miss before adjusting the update interval or the direct-PN switching radius.
 5. **A universal claim needs a defined scenario set.** Fixed speeds and turn
@@ -414,9 +421,10 @@ documented legacy Dubins heading scenarios with:
 python3 run_sim_assignment_checks.py
 ```
 
-The heading sweep explicitly uses `ball_policy="dubins"`, disables figures,
-and prints each outcome and closest range. It tests nine evenly spaced headings
-from 90 to 270 degrees plus `4.422615269729036` radians.
+The heading sweep explicitly uses `ball_policy="dubins"` and
+`selection_mode="median"`, disables figures, and prints each outcome and closest
+range. It tests nine evenly spaced headings from 90 to 270 degrees plus
+`4.422615269729036` radians.
 The full sweep can take a minute or two. It exits with status 0 only when the
 regression checks pass and every selected scenario intercepts; a miss or error
 produces status 1.
@@ -428,8 +436,9 @@ still run:
 python3 run_sim_assignment_checks.py --headings 90 135 270
 ```
 
-The saved rerun on 2026-10-21 predates dynamic short-path filtering. It used a heading
-bank centered on the ball's measured heading and all other defaults unchanged.
+The saved rerun on 2026-10-21 predates the current heading bank and short path
+filter. It used the defaults at the time, with the heading bank centered on the
+ball's measured heading.
 Five of these ten cases intercepted; the other five reached the goal. The
 previously recorded baseline intercepted three of ten. Closest range means the
 smallest sampled distance across all three defenders before termination.
